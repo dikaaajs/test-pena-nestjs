@@ -1,4 +1,4 @@
-import { Injectable, Inject } from '@nestjs/common';
+import { Injectable, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Cache } from 'cache-manager';
@@ -14,6 +14,7 @@ export class ProductService {
     @InjectRepository(Product)
     private productRepository: Repository<Product>,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    @Inject(forwardRef(() => RabbitMQService))
     private rabbitMQService: RabbitMQService,
   ) {}
 
@@ -21,8 +22,8 @@ export class ProductService {
     const product = this.productRepository.create(createProductDto);
     const savedProduct = await this.productRepository.save(product);
 
-    // Emit event (will be implemented later)
-    // this.eventEmitter.emit('product.created', savedProduct);
+    // Emit event ke RabbitMQ
+    await this.rabbitMQService.publishProductCreated(savedProduct);
 
     return savedProduct;
   }
