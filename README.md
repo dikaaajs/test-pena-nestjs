@@ -1,98 +1,374 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Microservices Project - NestJS & Go
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+Sebuah implementasi microservices hybrid yang menggabungkan NestJS (Product Service) dan Go (Order Service) dengan database MySQL, RabbitMQ sebagai message broker, dan Redis untuk caching.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+## 🏗 Struktur Project
 
-## Description
+```
+project-root/
+├── infrastructure/
+│   └──  init-db.sql
+├── product-service/          (NestJS - https://github.com/dikaaajs/test-pena-nestjs)
+├── order-service/            (Go - https://github.com/dikaaajs/test-pena-go)
+└── docker-compose.yml
+└── README.md
+```
+docker-compose.yml
+```
+version: "3.8"
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: db
+    environment:
+      MYSQL_DATABASE: microservices
+      MYSQL_USER: user
+      MYSQL_PASSWORD: password
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_SQL_MODE: "NO_ENGINE_SUBSTITUTION"
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./infrastructure/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    command:
+      - --default-authentication-plugin=mysql_native_password
+      - --skip-ssl
+      - --bind-address=0.0.0.0
+      - --sql-mode=NO_ENGINE_SUBSTITUTION
+      - --explicit_defaults_for_timestamp=ON
+    networks:
+      - microservices-network
+    healthcheck:
+      test:
+        ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-proot"]
+      timeout: 20s
+      retries: 10
+      interval: 10s
+      start_period: 40s
+    restart: unless-stopped
 
-## Project setup
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672" # koneksi AMQP
+      - "15672:15672" # dashboard http://localhost:15672 (user: guest / pass: guest)
+    networks:
+      - microservices-network
+    restart: unless-stopped
 
-```bash
-$ npm install
+  redis:
+    container_name: redis
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    networks:
+      - microservices-network
+
+  product-service:
+    build:
+      context: ./product-service
+      dockerfile: Dockerfile
+    container_name: microservices-product
+    ports:
+      - "3001:3001"
+    environment:
+      - DATABASE_HOST=mysql
+      - DATABASE_PORT=3306
+      - DATABASE_USER=user
+      - DATABASE_PASSWORD=password
+      - DATABASE_NAME=microservices
+      - NODE_ENV=development
+      # TypeORM
+      - TYPEORM_CONNECTION=mysql
+      - TYPEORM_LOGGING=true
+      - TYPEORM_SYNCHRONIZE=true
+      - DATABASE_URL=mysql://user:password@mysql:3306/microservices
+      # RabbitMQ
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      # Redis
+      - REDIS_URL=redis:redis:6379
+    networks:
+      - microservices-network
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f"]
+      timeout: 10s
+      interval: 30s
+      retries: 5
+      start_period: 60s
+    restart: unless-stopped
+
+  order-service:
+    build: ./order-service
+    container_name: order-service
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=user:password@tcp(mysql:3306)/microservices?parseTime=true
+      - REDIS_URL=redis:redis:6379
+      - RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+      - PRODUCT_SERVICE_URL=http://product-service:3001/api
+    depends_on:
+      mysql:
+        condition: service_healthy
+        restart: true
+      rabbitmq:
+        condition: service_started
+        restart: true
+      product-service:
+        condition: service_started
+    networks:
+      - microservices-network
+
+volumes:
+  mysql_data:
+
+networks:
+  microservices-network:
+    driver: bridge
+
+```
+init-db.sql
+```
+-- Create database if not exists
+CREATE DATABASE IF NOT EXISTS microservices;
+
+USE microservices;
+
+-- Create products table
+CREATE TABLE IF NOT EXISTS products (
+    id VARCHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    name VARCHAR(255) NOT NULL,
+    price DECIMAL(10,2) NOT NULL,
+    qty INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+-- Create orders table
+CREATE TABLE IF NOT EXISTS orders (
+    id VARCHAR(36) PRIMARY KEY DEFAULT (UUID()),
+    product_id VARCHAR(36) NOT NULL,
+    total_price DECIMAL(10,2) NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    INDEX idx_product_id (product_id),
+    INDEX idx_status (status)
+) ENGINE=InnoDB;
+
+-- Insert sample data
+INSERT IGNORE INTO products (id, name, price, qty) VALUES 
+('prod-1', 'Laptop Gaming', 1500.00, 100),
+('prod-2', 'Smartphone', 800.00, 200),
+('prod-3', 'Tablet', 500.00, 150);
+
+-- Create user and grant privileges
+CREATE USER IF NOT EXISTS 'user'@'%' IDENTIFIED BY 'password';
+GRANT ALL PRIVILEGES ON microservices.* TO 'user'@'%';
+FLUSH PRIVILEGES;
 ```
 
-## Compile and run the project
+## 📋 Prerequisites
+
+- Docker & Docker Compose
+- Git (untuk clone repositories)
+
+## 🚀 Services
+
+### Core Services
+- **Product Service** (NestJS) - `:3001` - Service untuk manajemen produk
+- **Order Service** (Go) - `:8080` - Service untuk manajemen pesanan
+
+### Supporting Services
+- **MySQL** (`:3306`) - Database utama dengan inisialisasi otomatis
+- **RabbitMQ** (`:5672`, `:15672`) - Message broker dengan management UI
+- **Redis** (`:6379`) - Caching layer
+
+## 🔧 Setup dan Instalasi
+
+### 1. Clone Repositories
 
 ```bash
-# development
-$ npm run start
+# Clone product-service (NestJS)
+git clone https://github.com/dikaaajs/test-pena-nestjs.git product-service
 
-# watch mode
-$ npm run start:dev
-
-# production mode
-$ npm run start:prod
+# Clone order-service (Go)
+git clone https://github.com/dikaaajs/test-pena-go.git order-service
 ```
 
-## Run tests
+### 2. Build dan Jalankan dengan Docker Compose
 
 ```bash
-# unit tests
-$ npm run test
+# Build dan jalankan semua services
+docker-compose build
+docker-compose up -d
 
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+# Atau jalankan tanpa detach mode untuk melihat logs
+docker-compose up
 ```
 
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### 3. Verifikasi Services
 
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+# Cek status semua container
+docker-compose ps
+
+# Lihat logs specific service
+docker-compose logs product-service
+docker-compose logs order-service
+
+# Monitor semua logs
+docker-compose logs -f
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+## 🌐 Akses Services
 
-## Resources
+Setelah semua services berjalan, Anda dapat mengakses:
 
-Check out a few resources that may come in handy when working with NestJS:
+| Service | URL | Port | Keterangan |
+|---------|-----|------|------------|
+| **Product Service** (NestJS) | `http://localhost:3001` | 3001 | API Product |
+| **Order Service** (Go) | `http://localhost:8080` | 8080 | API Order |
+| **RabbitMQ Management** | `http://localhost:15672` | 15672 | UI Management (guest/guest) |
+| **MySQL** | `localhost:3306` | 3306 | Database |
+| **Redis** | `localhost:6379` | 6379 | Cache |
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+## 🗄 Database Schema
 
-## Support
+Database akan terinisialisasi otomatis dengan tabel-tabel berikut:
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+### Tabel `products`
+```sql
+- id (UUID PRIMARY KEY)
+- name (VARCHAR)
+- price (DECIMAL)
+- qty (INT)
+- created_at (TIMESTAMP)
+- updated_at (TIMESTAMP)
+```
 
-## Stay in touch
+### Tabel `orders`
+```sql
+- id (UUID PRIMARY KEY)
+- product_id (VARCHAR, FOREIGN KEY)
+- total_price (DECIMAL)
+- status (VARCHAR)
+- created_at (TIMESTAMP)
+- updated_at (TIMESTAMP)
+```
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+### Sample Data
+Terdapat data sample produk:
+- Laptop Gaming (Rp 15,000,000)
+- Smartphone (Rp 8,000,000)
+- Tablet (Rp 5,000,000)
 
-## License
+## 🔌 API Endpoints
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+### Product Service (NestJS)
+```
+GET    /api/products          # Get all products
+GET    /api/products/:id      # Get product by ID
+POST   /api/products          # Create new product
+PUT    /api/products/:id      # Update product
+DELETE /api/products/:id      # Delete product
+```
+
+### Order Service (Go)
+```
+GET    /orders               # Get all orders
+GET    /orders/:id           # Get order by ID
+POST   /orders               # Create new order
+PUT    /orders/:id           # Update order status
+```
+
+## 🔄 Inter-service Communication
+
+- **Order Service** → **Product Service**: Melalui HTTP call ke `PRODUCT_SERVICE_URL`
+- **Message Queue**: Menggunakan RabbitMQ untuk async communication
+- **Caching**: Redis untuk improve performance
+
+## 🛠 Development
+
+### Menjalankan Secara Lokal (Development)
+
+```bash
+# Product Service (NestJS)
+cd product-service
+npm install
+npm run start:dev
+
+# Order Service (Go)
+cd order-service
+go run main.go
+```
+
+### Environment Variables
+
+**Product Service (NestJS):**
+```env
+DATABASE_HOST=mysql
+DATABASE_PORT=3306
+DATABASE_USER=user
+DATABASE_PASSWORD=password
+DATABASE_NAME=microservices
+RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+REDIS_URL=redis:6379
+```
+
+**Order Service (Go):**
+```env
+DATABASE_URL=user:password@tcp(mysql:3306)/microservices?parseTime=true
+REDIS_URL=redis:6379
+RABBITMQ_URL=amqp://guest:guest@rabbitmq:5672
+PRODUCT_SERVICE_URL=http://product-service:3001/api
+```
+
+## 🐛 Troubleshooting
+
+### Jika ada masalah koneksi:
+```bash
+# Restart services
+docker-compose restart
+
+# Rebuild dari awal
+docker-compose down
+docker-compose build --no-cache
+docker-compose up
+
+# Cek network
+docker network ls
+docker-compose network inspect
+```
+
+### Health Check Issues:
+```bash
+# Cek health status
+docker-compose ps
+
+# Force restart specific service
+docker-compose restart product-service
+```
+
+## 📝 Catatan
+
+1. **Database Initialization**: File `init-db.sql` akan dieksekusi otomatis saat MySQL container pertama kali dijalankan
+2. **Service Dependencies**: Order Service menunggu Product Service ready sebelum start
+3. **Health Checks**: Semua services memiliki health check untuk reliability
+4. **Data Persistence**: MySQL data disimpan dalam Docker volume `mysql_data`
+
+## 📞 Support
+
+Untuk issues atau pertanyaan:
+- Product Service (NestJS): [GitHub Repository](https://github.com/dikaaajs/test-pena-nestjs)
+- Order Service (Go): [GitHub Repository](https://github.com/dikaaajs/test-pena-go)
