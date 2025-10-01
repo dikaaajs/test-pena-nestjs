@@ -1,9 +1,9 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { RabbitMQService } from './rabbitmq.service';
-import { ProductModule } from 'src/product/product.module';
+import { ProductModule } from '../product/product.module';
 
 @Module({
-  imports: [forwardRef(() => ProductModule)], // <- forwardRef
+  imports: [forwardRef(() => ProductModule)],
   providers: [RabbitMQService],
   exports: [RabbitMQService],
 })

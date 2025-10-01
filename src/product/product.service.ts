@@ -1,12 +1,16 @@
-import { Injectable, Inject, forwardRef } from '@nestjs/common';
+import {
+  Injectable,
+  Inject,
+  forwardRef,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import type { Cache } from 'cache-manager';
 import { Product } from './entities/product.entity';
-import { UpdateProductDto } from './dto/update-product-dto';
 import { CreateProductDto } from './dto/create-product-dto';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import { RabbitMQService } from 'src/rabbitmq/rabbitmq.service';
+import { RabbitMQService } from '../rabbitmq/rabbitmq.service';
 
 @Injectable()
 export class ProductService {
@@ -28,35 +32,21 @@ export class ProductService {
     return savedProduct;
   }
 
-  async findOne(id: string): Promise<Product | null> {
+  async findOne(id: string): Promise<Product> {
     // Check cache first
-    const cachedProduct = await this.cacheManager.get<Product>(`product_${id}`);
-    if (cachedProduct) {
-      console.log('Returning cached product');
-      return cachedProduct;
-    }
+    const cachedProduct = await this.cacheManager.get<Product>(`product:${id}`);
+    if (cachedProduct) return cachedProduct;
 
-    // If not in cache, get from database
+    // Database
     const product = await this.productRepository.findOne({ where: { id } });
 
-    if (product) {
-      // Cache for 5 minutes
-      await this.cacheManager.set(`product_${id}`, product, 300000);
+    if (!product) {
+      throw new NotFoundException(`Product with id ${id} not found`);
     }
 
+    // Cache
+    await this.cacheManager.set(`product:${id}`, product, 300000);
     return product;
-  }
-
-  async update(
-    id: string,
-    updateProductDto: UpdateProductDto,
-  ): Promise<Product | null> {
-    await this.productRepository.update(id, updateProductDto);
-
-    // Invalidate cache
-    await this.cacheManager.del(`product_${id}`);
-
-    return this.findOne(id);
   }
 
   async reduceQuantity(productId: string, quantity: number): Promise<void> {
@@ -73,6 +63,6 @@ export class ProductService {
       .execute();
 
     // Invalidate cache
-    await this.cacheManager.del(`product_${productId}`);
+    await this.cacheManager.del(`product:${productId}`);
   }
 }

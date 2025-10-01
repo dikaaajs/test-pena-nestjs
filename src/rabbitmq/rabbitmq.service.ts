@@ -6,7 +6,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { Connection, Channel, connect } from 'amqplib';
-import { ProductService } from 'src/product/product.service';
+import { ProductService } from '../product/product.service';
 
 @Injectable()
 export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
@@ -19,11 +19,13 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit() {
+    // connect rabbitmq
     this.connection = await connect(
       process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672/',
     );
     this.channel = await this.connection.createChannel();
 
+    // listen to order created message
     await this.setupOrderCreatedListener();
   }
 
@@ -36,11 +38,17 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
     const exchange = 'product';
     const routingKey = 'product.created';
     await this.channel.assertExchange(exchange, 'topic', { durable: true });
-    this.channel.publish(
-      exchange,
-      routingKey,
-      Buffer.from(JSON.stringify(message)),
-    );
+    try {
+      this.channel.publish(
+        exchange,
+        routingKey,
+        Buffer.from(JSON.stringify(message)),
+        { persistent: true },
+      );
+      console.log(`📤 Published message to ${exchange} with key ${routingKey}`);
+    } catch (err) {
+      console.error('❌ Failed to publish message:', err);
+    }
   }
 
   private async setupOrderCreatedListener() {
@@ -48,7 +56,11 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy {
     const routingKey = 'order.created';
     await this.channel.assertExchange(exchange, 'topic', { durable: true });
 
-    const queue = await this.channel.assertQueue('', { exclusive: true });
+    const queue = await this.channel.assertQueue('order_created', {
+      durable: true,
+      exclusive: false,
+      autoDelete: false,
+    });
     await this.channel.bindQueue(queue.queue, exchange, routingKey);
 
     this.channel.consume(queue.queue, async (msg) => {
